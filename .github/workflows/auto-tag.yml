@@ -3,48 +3,70 @@ name: Auto Tag Release on Version Change
 on:
   workflow_dispatch:
   push:
-    branches:
-      - master
-    paths:
-      - "deno.json"
+    branches: [master]
+    paths: ["deno.json"]
+
+concurrency:
+  group: auto-tag-release
+  cancel-in-progress: false
 
 jobs:
   auto-tag:
     runs-on: ubuntu-latest
-
     permissions:
       contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
-          token: ${{ secrets.CR_PAT }}
+          fetch-depth: 0
+          # token: ${{ secrets.CR_PAT }}   # 只有存在 tag protection rule 时才需要
 
-      - name: Get version from deno.json
-        id: get_version
+      - name: Read & validate version
+        id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION=$(jq -r .version deno.json)
-          if ! git ls-remote --tags origin | grep -q "refs/tags/v${VERSION}"; then
-            echo "version=$VERSION" >> $GITHUB_OUTPUT
-            echo "Version found: $VERSION"
+          set -euo pipefail
+          VERSION=$(jq -er '.version' deno.json)
+          if [[ -z "$VERSION" || "$VERSION" == "null" ]]; then
+            echo "::error::deno.json has no version field"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+            echo "tag_exists=true"  >> "$GITHUB_OUTPUT"
           else
-            echo "Version already exists: $VERSION"
+            echo "tag_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "release_exists=true"  >> "$GITHUB_OUTPUT"
+          else
+            echo "release_exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create Git Tag
-        if: steps.get_version.outputs.version != ''
+        if: steps.v.outputs.tag_exists == 'false'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
-          git tag v${{ steps.get_version.outputs.version }}
-          git push origin v${{ steps.get_version.outputs.version }}
+          set -euo pipefail
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name  "github-actions[bot]"
+          git tag -a "v${VERSION}" -m "Release v${VERSION}"
+          git push origin "v${VERSION}"
 
       - name: Create GitHub Release
-        if: steps.get_version.outputs.version != ''
+        if: steps.v.outputs.release_exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.get_version.outputs.version }}
-          name: Release v${{ steps.get_version.outputs.version }}
+          tag_name: v${{ steps.v.outputs.version }}
+          name: Release v${{ steps.v.outputs.version }}
           body: |
             🤖 GitHub App: [Pull](https://github.com/apps/pull)
+          generate_release_notes: true
           draft: false
-          prerelease: ${{ contains(steps.get_version.outputs.version, 'alpha') || contains(steps.get_version.outputs.version, 'beta') || contains(steps.get_version.outputs.version, 'rc') }}
+          prerelease: ${{ contains(steps.v.outputs.version, '-') }}
