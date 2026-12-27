@@ -1,0 +1,66 @@
+name: Sync all forks upstream
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview only (do not sync)'
+        type: boolean
+        default: true
+  schedule:
+    - cron: '0 0 */2 * *'   # 近似每两天（奇数日 UTC 0 点）
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync all forks
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          GH_USER: ${{ github.repository_owner }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -eo pipefail
+
+          echo "📦 获取用户 $GH_USER 所有 fork 仓库"
+          if ! REPOS=$(gh repo list "$GH_USER" --fork \
+                --json fullName,defaultBranchRef,isArchived \
+                --limit 1000); then
+            echo "❌ 获取仓库列表失败，检查 GH_PAT 权限/是否过期"
+            exit 1
+          fi
+
+          FILTERED=$(echo "$REPOS" | jq -c '.[] | select(.isArchived == false)')
+          COUNT=$(echo "$REPOS" | jq '[.[] | select(.isArchived == false)] | length')
+          echo "📊 待同步 fork 数量: $COUNT"
+          if [[ "$COUNT" -eq 0 ]]; then
+            echo "⚠️ 没有可同步的 fork，退出"
+            exit 0
+          fi
+
+          echo "$FILTERED" | while read -r item; do
+            REPO=$(echo "$item" | jq -r '.fullName')
+            BRANCH=$(echo "$item" | jq -r '.defaultBranchRef.name // empty')
+
+            if [[ -z "$BRANCH" ]]; then
+              echo "⚠️ 跳过（无默认分支）: $REPO"
+              continue
+            fi
+
+            echo -e "\n🔄 仓库: $REPO 分支: $BRANCH"
+
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "🧪 预览模式，跳过同步"
+              continue
+            fi
+
+            if gh repo sync "$REPO" -b "$BRANCH" --force; then
+              echo "✅ 同步成功 $REPO"
+            else
+              echo "❌ 同步失败 $REPO"
+            fi
+            sleep 1
+          done
+
+          echo -e "\n✅ 全部任务结束"
+          [[ "$DRY_RUN" == "true" ]] && echo "💡 当前是预览模式"
