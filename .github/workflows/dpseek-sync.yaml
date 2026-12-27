@@ -1,4 +1,4 @@
-name: Sync all forks upstream
+name: dpseek-sync.yaml
 
 on:
   workflow_dispatch:
