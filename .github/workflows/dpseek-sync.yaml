@@ -1,4 +1,4 @@
-name: dpseek-sync.yaml
+name: Sync all forks upstream
 
 on:
   workflow_dispatch:
@@ -22,11 +22,32 @@ jobs:
         run: |
           set -eo pipefail
 
-          echo "📦 获取用户 $GH_USER 所有 fork 仓库"
+          echo "🔑 环境检查"
+          echo "GH_USER = $GH_USER"
+          echo "DRY_RUN = $DRY_RUN"
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "❌ GH_TOKEN 为空，secret GH_PAT 未配置或名称拼错"
+            exit 1
+          else
+            echo "GH_TOKEN 长度 = ${#GH_TOKEN}（前4位: ${GH_TOKEN:0:4}）"
+          fi
+          echo "gh 版本: $(gh --version | head -1)"
+          echo "jq 版本: $(jq --version)"
+
+          echo -e "\n📦 获取用户 $GH_USER 所有 fork 仓库"
           if ! REPOS=$(gh repo list "$GH_USER" --fork \
                 --json fullName,defaultBranchRef,isArchived \
-                --limit 1000); then
-            echo "❌ 获取仓库列表失败，检查 GH_PAT 权限/是否过期"
+                --limit 1000 2>&1); then
+            echo "❌ gh repo list 失败，原始错误如下："
+            echo "----------------------------------------"
+            echo "$REPOS"
+            echo "----------------------------------------"
+            echo "💡 对照排查："
+            echo "  401 / Bad credentials      → GH_PAT 无效/过期/值贴错"
+            echo "  403 / Resource not accessible → PAT 缺 repo scope"
+            echo "  404 / Could not resolve    → GH_USER 拼错（当前: $GH_USER）"
+            echo "  unknown flag               → gh 版本太旧不支持 --json 字段"
+            echo "  SAML enforcement           → PAT 需在 GitHub 设置里 Configure SSO 授权"
             exit 1
           fi
 
@@ -54,10 +75,10 @@ jobs:
               continue
             fi
 
-            if gh repo sync "$REPO" -b "$BRANCH" --force; then
+            if gh repo sync "$REPO" -b "$BRANCH" --force 2>&1; then
               echo "✅ 同步成功 $REPO"
             else
-              echo "❌ 同步失败 $REPO"
+              echo "❌ 同步失败 $REPO（见上方 gh 原始输出）"
             fi
             sleep 1
           done
